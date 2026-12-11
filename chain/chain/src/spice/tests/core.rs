@@ -1,15 +1,9 @@
-use crate::spice::boundary::{boundary_uncertified_chunks, write_boundary_uncertified_chunks};
 use crate::spice::core::{
-    CertificationWindow, MAX_REFERENCED_CHUNKS_PER_BLOCK, SpiceCoreReader, certification_window,
-    compute_spice_endorsement_stats, credit_chunk_endorsement_stats,
-    find_newly_certified_block_hashes, fold_endorsement_stats,
-    record_uncertified_chunks_by_replaying_certification_window,
+    MAX_REFERENCED_CHUNKS_PER_BLOCK, SpiceCoreReader, compute_spice_endorsement_stats,
+    credit_chunk_endorsement_stats, find_newly_certified_block_hashes, fold_endorsement_stats,
     record_uncertified_chunks_for_block,
 };
 use crate::spice::core_writer_actor::{ProcessedBlock, SpiceCoreWriterActor};
-use crate::spice::tests::pre_spice::{
-    grow_to_last_pre_spice_block, save_and_record_block, setup_pre_spice_chain_with_epoch_length,
-};
 use crate::test_utils::{
     get_chain_with_genesis, get_fake_next_block_chunk_headers, process_block_sync,
 };
@@ -47,7 +41,7 @@ use near_primitives::types::{
     ShardId, SpiceChunkEndorsementStats, SpiceChunkId, SpiceUncertifiedChunkInfo,
 };
 use near_primitives::utils::get_execution_results_key;
-use near_primitives::version::{PROTOCOL_VERSION, ProtocolFeature};
+use near_primitives::version::PROTOCOL_VERSION;
 use near_store::DBCol;
 use near_store::adapter::StoreAdapter as _;
 use std::collections::{HashMap, HashSet};
@@ -293,7 +287,12 @@ fn test_all_execution_results_exist_when_some_are_missing() {
 fn test_core_statements_for_next_block_for_genesis() {
     let (chain, core_reader) = setup();
     let genesis = chain.genesis_block();
-    assert_eq!(core_reader.core_statements_for_next_block(genesis.header()).unwrap(), vec![]);
+    assert_eq!(
+        core_reader
+            .core_statements_for_next_block(genesis.header(), genesis.header().height() + 1)
+            .unwrap(),
+        vec![]
+    );
 }
 
 #[test]
@@ -302,7 +301,11 @@ fn test_core_statements_for_next_block_when_block_is_not_recorded() {
     let (mut chain, core_reader) = setup();
     let genesis = chain.genesis_block();
     let block = build_block(&mut chain, &genesis, vec![]);
-    assert!(core_reader.core_statements_for_next_block(block.header()).is_err());
+    assert!(
+        core_reader
+            .core_statements_for_next_block(block.header(), block.header().height() + 1)
+            .is_err()
+    );
 }
 
 #[test]
@@ -312,7 +315,9 @@ fn test_core_statements_for_next_block_contains_no_endorsements() {
     let genesis = chain.genesis_block();
     let block = build_block(&mut chain, &genesis, vec![]);
     process_block(&mut chain, block.clone());
-    let core_statements = core_reader.core_statements_for_next_block(block.header()).unwrap();
+    let core_statements = core_reader
+        .core_statements_for_next_block(block.header(), block.header().height() + 1)
+        .unwrap();
     assert_eq!(core_statements, vec![]);
 }
 
@@ -338,7 +343,9 @@ fn test_core_statements_for_next_block_contains_no_endorsements_for_fork_block()
     let endorsement = test_chunk_endorsement(&test_validators()[0], &fork_block, fork_chunk_header);
     core_writer_actor.handle(SpiceChunkEndorsementMessage(endorsement, RecvMessagePermit::none()));
 
-    let core_statements = core_reader.core_statements_for_next_block(block.header()).unwrap();
+    let core_statements = core_reader
+        .core_statements_for_next_block(block.header(), block.header().height() + 1)
+        .unwrap();
     assert_eq!(core_statements.len(), 0);
 }
 
@@ -363,7 +370,9 @@ fn test_core_statements_for_next_block_contains_new_endorsements_below_threshold
         endorsements.push(endorsement_into_core_statement(endorsement));
     }
 
-    let core_statements = core_reader.core_statements_for_next_block(block.header()).unwrap();
+    let core_statements = core_reader
+        .core_statements_for_next_block(block.header(), block.header().height() + 1)
+        .unwrap();
     assert_eq!(core_statements.len(), endorsers_below_threshold.len());
     for endorsement in &endorsements {
         assert!(core_statements.contains(endorsement));
@@ -393,7 +402,9 @@ fn test_core_statements_for_next_block_contains_new_execution_results() {
     }
 
     let execution_result = test_execution_result_for_chunk(&chunk_header);
-    let core_statements = core_reader.core_statements_for_next_block(block.header()).unwrap();
+    let core_statements = core_reader
+        .core_statements_for_next_block(block.header(), block.header().height() + 1)
+        .unwrap();
     assert!(core_statements.contains(&SpiceCoreStatement::ChunkExecutionResult {
         chunk_id: SpiceChunkId { block_hash: *block.hash(), shard_id: chunk_header.shard_id() },
         execution_result,
@@ -414,7 +425,9 @@ fn test_core_statements_for_next_block_with_endorsements_creates_valid_block() {
     let endorsement = test_chunk_endorsement(&test_validators()[0], &block, chunk_header);
     core_writer_actor.handle(SpiceChunkEndorsementMessage(endorsement, RecvMessagePermit::none()));
 
-    let core_statements = core_reader.core_statements_for_next_block(block.header()).unwrap();
+    let core_statements = core_reader
+        .core_statements_for_next_block(block.header(), block.header().height() + 1)
+        .unwrap();
     let next_block = build_block(&chain, &block, core_statements);
     assert!(core_reader.validate_core_statements_in_block(&next_block).is_ok());
 }
@@ -437,7 +450,9 @@ fn test_core_statements_for_next_block_with_execution_results_creates_valid_bloc
             .handle(SpiceChunkEndorsementMessage(endorsement, RecvMessagePermit::none()));
     }
 
-    let core_statements = core_reader.core_statements_for_next_block(block.header()).unwrap();
+    let core_statements = core_reader
+        .core_statements_for_next_block(block.header(), block.header().height() + 1)
+        .unwrap();
     let next_block = build_block(&chain, &block, core_statements);
     assert!(core_reader.validate_core_statements_in_block(&next_block).is_ok());
 }
@@ -491,7 +506,9 @@ fn test_core_statements_for_next_block_past_the_limit_creates_valid_block() {
         endorse_chunk(&chain, &mut core_writer_actor, &chunk_info.chunk_id, endorsers);
     }
 
-    let core_statements = core_reader.core_statements_for_next_block(block.header()).unwrap();
+    let core_statements = core_reader
+        .core_statements_for_next_block(block.header(), block.header().height() + 1)
+        .unwrap();
     let next_block = build_block(&chain, &block, core_statements);
 
     let referenced: HashSet<&SpiceChunkId> =
@@ -524,7 +541,9 @@ fn test_core_statements_for_next_block_counts_chunks_endorsed_below_threshold() 
         endorse_chunk(&chain, &mut core_writer_actor, &chunk_info.chunk_id, &validators[..1]);
     }
 
-    let core_statements = core_reader.core_statements_for_next_block(block.header()).unwrap();
+    let core_statements = core_reader
+        .core_statements_for_next_block(block.header(), block.header().height() + 1)
+        .unwrap();
     assert!(
         core_statements.iter().all(|s| matches!(s, SpiceCoreStatement::Endorsement(_))),
         "expected endorsements only, got {core_statements:?}"
@@ -553,7 +572,9 @@ fn test_core_statements_for_next_block_budget_skips_chunks_without_statements() 
     core_writer_actor
         .handle(SpiceChunkEndorsementMessage(endorsement.clone(), RecvMessagePermit::none()));
 
-    let core_statements = core_reader.core_statements_for_next_block(block.header()).unwrap();
+    let core_statements = core_reader
+        .core_statements_for_next_block(block.header(), block.header().height() + 1)
+        .unwrap();
     assert_eq!(core_statements, vec![endorsement_into_core_statement(endorsement)]);
 }
 
@@ -575,11 +596,18 @@ fn test_core_statements_for_next_block_contains_no_already_included_execution_re
             .handle(SpiceChunkEndorsementMessage(endorsement, RecvMessagePermit::none()));
     }
 
-    let core_statements = core_reader.core_statements_for_next_block(block.header()).unwrap();
+    let core_statements = core_reader
+        .core_statements_for_next_block(block.header(), block.header().height() + 1)
+        .unwrap();
     let next_block = build_block(&chain, &block, core_statements);
     process_block(&mut chain, next_block.clone());
 
-    assert_eq!(core_reader.core_statements_for_next_block(next_block.header()).unwrap(), vec![]);
+    assert_eq!(
+        core_reader
+            .core_statements_for_next_block(next_block.header(), next_block.header().height() + 1)
+            .unwrap(),
+        vec![]
+    );
 }
 
 #[test]
@@ -596,11 +624,18 @@ fn test_core_statements_for_next_block_contains_no_already_included_endorsement(
     let endorsement = test_chunk_endorsement(&test_validators()[0], &block, chunk_header);
     core_writer_actor.handle(SpiceChunkEndorsementMessage(endorsement, RecvMessagePermit::none()));
 
-    let core_statements = core_reader.core_statements_for_next_block(block.header()).unwrap();
+    let core_statements = core_reader
+        .core_statements_for_next_block(block.header(), block.header().height() + 1)
+        .unwrap();
     let next_block = build_block(&chain, &block, core_statements);
     process_block(&mut chain, next_block.clone());
 
-    assert_eq!(core_reader.core_statements_for_next_block(next_block.header()).unwrap(), vec![]);
+    assert_eq!(
+        core_reader
+            .core_statements_for_next_block(next_block.header(), next_block.header().height() + 1)
+            .unwrap(),
+        vec![]
+    );
 }
 
 #[test]
@@ -622,14 +657,21 @@ fn test_core_statements_for_next_block_contains_no_endorsements_for_included_exe
             .handle(SpiceChunkEndorsementMessage(endorsement, RecvMessagePermit::none()));
     }
 
-    let core_statements = core_reader.core_statements_for_next_block(block.header()).unwrap();
+    let core_statements = core_reader
+        .core_statements_for_next_block(block.header(), block.header().height() + 1)
+        .unwrap();
     let next_block = build_block(&chain, &block, core_statements);
     process_block(&mut chain, next_block.clone());
 
     let endorsement = test_chunk_endorsement(&last_validator, &block, chunk_header);
     core_writer_actor.handle(SpiceChunkEndorsementMessage(endorsement, RecvMessagePermit::none()));
 
-    assert_eq!(core_reader.core_statements_for_next_block(next_block.header()).unwrap(), vec![]);
+    assert_eq!(
+        core_reader
+            .core_statements_for_next_block(next_block.header(), next_block.header().height() + 1)
+            .unwrap(),
+        vec![]
+    );
 }
 
 #[test]
@@ -652,7 +694,9 @@ fn test_core_statements_for_next_block_contains_all_endorsements() {
         all_endorsements.push(endorsement_into_core_statement(endorsement));
     }
 
-    let core_statements = core_reader.core_statements_for_next_block(block.header()).unwrap();
+    let core_statements = core_reader
+        .core_statements_for_next_block(block.header(), block.header().height() + 1)
+        .unwrap();
     for endorsement in &all_endorsements {
         assert!(core_statements.contains(endorsement));
     }
@@ -805,7 +849,7 @@ fn test_credit_chunk_endorsement_stats_skips_departed_validators() {
     // `departed` was ignored: it touched no slot and caused no panic.
 }
 
-fn run_record_uncertified_chunks_for_block(chain: &mut Chain, block: &Block) {
+pub(super) fn run_record_uncertified_chunks_for_block(chain: &mut Chain, block: &Block) {
     let mut chain_store_update = chain.chain_store.store_update();
     assert!(
         record_uncertified_chunks_for_block(
@@ -815,7 +859,7 @@ fn run_record_uncertified_chunks_for_block(chain: &mut Chain, block: &Block) {
         )
         .is_ok()
     );
-    chain_store_update.commit().unwrap();
+    chain_store_update.commit();
 }
 
 #[test]
@@ -884,239 +928,6 @@ fn test_record_block_for_block_with_execution_results() {
 
 #[test]
 #[cfg_attr(not(feature = "protocol_feature_spice"), ignore)]
-fn test_certification_window_reaches_past_a_partly_certified_block() {
-    let (mut chain, _core_reader) = setup();
-    let blocks = build_chain_with_staggered_certification(&mut chain);
-    let num_blocks = blocks.len();
-
-    let window = certification_window(
-        &chain.chain_store.store().chain_store(),
-        chain.epoch_manager.as_ref(),
-        blocks[num_blocks - 1].hash(),
-    );
-
-    // The head certifies its parent's fast chunk but not its slow ones, so the window goes on to
-    // the parent. The block before it is certified whole.
-    assert_matches!(
-        window,
-        Ok(CertificationWindow::Complete(hashes))
-            if hashes == vec![*blocks[num_blocks - 1].hash(), *blocks[num_blocks - 2].hash()]
-    );
-}
-
-#[test]
-#[cfg_attr(not(feature = "protocol_feature_spice"), ignore)]
-fn test_state_sync_rebuilds_uncertified_chunks_under_staggered_certification() {
-    let (mut chain, _core_reader) = setup();
-    let blocks = build_chain_with_staggered_certification(&mut chain);
-    let sync_block = build_block_with_staggered_certification(&chain, &blocks);
-    // A syncing node has the sync block's header from header sync.
-    let mut store_update = chain.chain_store.store_update();
-    store_update.save_block_header(sync_block.header().clone()).unwrap();
-    store_update.commit().unwrap();
-
-    for row in assert_state_sync_rebuilds_uncertified_chunks(&mut chain, &sync_block) {
-        assert!(row.iter().any(|chunk| !chunk.present_endorsements.is_empty()), "{row:?}");
-    }
-    process_block(&mut chain, sync_block);
-}
-
-#[test]
-#[cfg_attr(not(feature = "protocol_feature_spice"), ignore)]
-fn test_state_sync_rebuilds_uncertified_chunks_down_to_the_last_pre_spice_block() {
-    let mut chain = setup_pre_spice_chain_with_epoch_length(2, 5);
-    let (last_pre_spice, _) = grow_to_last_pre_spice_block(&mut chain);
-    // The last pre-spice block's processing seeds its row.
-    let mut store_update = chain.chain_store.store().store_update();
-    write_boundary_uncertified_chunks(
-        &mut store_update,
-        chain.epoch_manager.as_ref(),
-        last_pre_spice.header(),
-    )
-    .unwrap();
-    store_update.commit();
-    let first_spice = save_spice_block(&mut chain, &last_pre_spice);
-    run_record_uncertified_chunks_for_block(&mut chain, &first_spice);
-    let parent = save_spice_block(&mut chain, &first_spice);
-    run_record_uncertified_chunks_for_block(&mut chain, &parent);
-    let sync_block = save_spice_block(&mut chain, &parent);
-
-    let window = certification_window(
-        &chain.chain_store.store().chain_store(),
-        chain.epoch_manager.as_ref(),
-        first_spice.hash(),
-    );
-
-    assert_matches!(
-        window,
-        Ok(CertificationWindow::Complete(hashes)) if hashes == vec![*first_spice.hash()]
-    );
-    assert_state_sync_rebuilds_uncertified_chunks(&mut chain, &sync_block);
-}
-
-#[test]
-#[cfg_attr(not(feature = "protocol_feature_spice"), ignore)]
-fn test_state_sync_to_the_first_spice_block_seeds_the_last_pre_spice_block() {
-    let mut chain = setup_pre_spice_chain_with_epoch_length(2, 5);
-    let (last_pre_spice, _) = grow_to_last_pre_spice_block(&mut chain);
-    let sync_block = save_spice_block(&mut chain, &last_pre_spice);
-    assert_eq!(recorded_uncertified_chunks(&chain, &last_pre_spice), None);
-
-    chain
-        .reset_heads_post_state_sync(
-            *sync_block.hash(),
-            &mut BlockProcessingArtifact::default(),
-            noop().into_sender(),
-        )
-        .unwrap();
-
-    let seeded =
-        boundary_uncertified_chunks(chain.epoch_manager.as_ref(), last_pre_spice.header()).unwrap();
-    assert_eq!(recorded_uncertified_chunks(&chain, &last_pre_spice), Some(seeded));
-}
-
-#[test]
-#[cfg_attr(not(feature = "protocol_feature_spice"), ignore)]
-fn test_certification_window_stops_at_a_missing_body() {
-    let (mut chain, _core_reader) = setup();
-    let blocks = build_chain_with_staggered_certification(&mut chain);
-    let num_blocks = blocks.len();
-    let mut store_update = chain.chain_store.store().store_update();
-    store_update.delete(DBCol::Block, blocks[num_blocks - 2].hash().as_ref());
-    store_update.delete(DBCol::uncertified_chunks(), blocks[num_blocks - 1].hash().as_ref());
-    store_update.commit();
-    let chain_store = chain.chain_store.store().chain_store();
-    let epoch_manager = chain.epoch_manager.as_ref();
-
-    assert_matches!(
-        certification_window(&chain_store, epoch_manager, blocks[num_blocks - 1].hash()),
-        Ok(CertificationWindow::MissingBody { known, missing })
-            if known == vec![*blocks[num_blocks - 1].hash()]
-                && &missing == blocks[num_blocks - 2].hash()
-    );
-    assert_matches!(
-        record_uncertified_chunks_by_replaying_certification_window(
-            &chain_store,
-            epoch_manager,
-            blocks[num_blocks - 1].hash(),
-        ),
-        Err(Error::Other(message)) if message.contains("missing the body of block")
-    );
-}
-
-/// Every block is fully certified by its grandchild.
-fn build_chain_with_staggered_certification(chain: &mut Chain) -> Vec<Arc<Block>> {
-    const NUM_BLOCKS: usize = 4;
-
-    let mut blocks = vec![chain.genesis_block()];
-    for _ in 0..NUM_BLOCKS {
-        let block = build_block_with_staggered_certification(chain, &blocks);
-        process_block(chain, block.clone());
-        blocks.push(block);
-    }
-    blocks
-}
-
-fn build_block_with_staggered_certification(chain: &Chain, blocks: &[Arc<Block>]) -> Arc<Block> {
-    // A block's chunks in these shards are certified by its child.
-    const FAST_SHARDS: [ShardId; 1] = [ShardId::new(0)];
-    // A block's chunks in these shards are endorsed below the threshold by its child and certified
-    // by its grandchild.
-    const SLOW_SHARDS: [ShardId; 2] = [ShardId::new(1), ShardId::new(2)];
-
-    let validators = test_validators();
-    let (partial_endorsers, other_endorsers) = validators.split_at(1);
-    let endorsements = |block: &Block, shard_ids: &[ShardId], endorsers: &[String]| {
-        let chunks = block.chunks();
-        chunks
-            .iter_raw()
-            .filter(|chunk| shard_ids.contains(&chunk.shard_id()))
-            .flat_map(|chunk| {
-                endorsers.iter().map(move |endorser| {
-                    endorsement_into_core_statement(test_chunk_endorsement(endorser, block, chunk))
-                })
-            })
-            .collect::<Vec<_>>()
-    };
-    let execution_results = |block: &Block, shard_ids: &[ShardId]| {
-        let chunks = block.chunks();
-        chunks
-            .iter_raw()
-            .filter(|chunk| shard_ids.contains(&chunk.shard_id()))
-            .map(|chunk| SpiceCoreStatement::ChunkExecutionResult {
-                chunk_id: SpiceChunkId { block_hash: *block.hash(), shard_id: chunk.shard_id() },
-                execution_result: test_execution_result_for_chunk(chunk),
-            })
-            .collect::<Vec<_>>()
-    };
-
-    let mut ancestors = blocks.iter().rev();
-    let parent = ancestors.next().unwrap();
-    let mut core_statements = Vec::new();
-    if !parent.header().is_genesis() {
-        core_statements.extend(endorsements(parent, &FAST_SHARDS, &validators));
-        core_statements.extend(execution_results(parent, &FAST_SHARDS));
-        core_statements.extend(endorsements(parent, &SLOW_SHARDS, partial_endorsers));
-    }
-    if let Some(grandparent) = ancestors.next().filter(|block| !block.header().is_genesis()) {
-        core_statements.extend(endorsements(grandparent, &SLOW_SHARDS, other_endorsers));
-        core_statements.extend(execution_results(grandparent, &SLOW_SHARDS));
-    }
-    build_block(chain, parent, core_statements)
-}
-
-fn assert_state_sync_rebuilds_uncertified_chunks(
-    chain: &mut Chain,
-    sync_block: &Block,
-) -> [Vec<SpiceUncertifiedChunkInfo>; 2] {
-    let parent = chain.get_block(sync_block.header().prev_hash()).unwrap();
-    let parent_row = recorded_uncertified_chunks(chain, &parent).unwrap();
-    let grandparent = chain.get_block(parent.header().prev_hash()).unwrap();
-    let grandparent_row = recorded_uncertified_chunks(chain, &grandparent).unwrap();
-    let mut store_update = chain.chain_store.store().store_update();
-    store_update.delete(DBCol::uncertified_chunks(), grandparent.hash().as_ref());
-    store_update.delete(DBCol::uncertified_chunks(), parent.hash().as_ref());
-    store_update.commit();
-
-    chain
-        .reset_heads_post_state_sync(
-            *sync_block.hash(),
-            &mut BlockProcessingArtifact::default(),
-            noop().into_sender(),
-        )
-        .unwrap();
-
-    assert_eq!(recorded_uncertified_chunks(chain, &grandparent).as_ref(), Some(&grandparent_row));
-    assert_eq!(recorded_uncertified_chunks(chain, &parent).as_ref(), Some(&parent_row));
-
-    [grandparent_row, parent_row]
-}
-
-fn recorded_uncertified_chunks(
-    chain: &Chain,
-    block: &Block,
-) -> Option<Vec<SpiceUncertifiedChunkInfo>> {
-    chain.chain_store.store().get_ser(DBCol::uncertified_chunks(), block.hash().as_ref())
-}
-
-fn save_spice_block(chain: &mut Chain, prev_block: &Block) -> Arc<Block> {
-    let protocol_version = ProtocolFeature::Spice.protocol_version();
-    let epoch_manager = chain.epoch_manager.as_ref();
-    let block = TestBlockBuilder::from_prev_block(
-        Clock::real(),
-        prev_block,
-        Arc::new(create_test_signer("test1")),
-    )
-    .epoch_id(epoch_manager.get_epoch_id_from_prev_block(prev_block.hash()).unwrap())
-    .next_epoch_id(epoch_manager.get_next_epoch_id_from_prev_block(prev_block.hash()).unwrap())
-    .protocol_version(protocol_version)
-    .build();
-    save_and_record_block(chain, &block, protocol_version);
-    block
-}
-
-#[test]
-#[cfg_attr(not(feature = "protocol_feature_spice"), ignore)]
 fn test_endorsements_from_forks_can_be_used_in_other_forks() {
     let (mut chain, core_reader) = setup();
     let mut core_writer_actor = core_writer_actor(&chain);
@@ -1133,7 +944,9 @@ fn test_endorsements_from_forks_can_be_used_in_other_forks() {
     process_block(&mut chain, fork_block.clone());
     core_writer_actor.handle(ProcessedBlock { block_hash: *fork_block.hash() });
 
-    let core_statements = core_reader.core_statements_for_next_block(block.header()).unwrap();
+    let core_statements = core_reader
+        .core_statements_for_next_block(block.header(), block.header().height() + 1)
+        .unwrap();
     assert_eq!(core_statements, vec![core_endorsement]);
 }
 
@@ -2173,7 +1986,7 @@ fn block_certification_core_statements_with_wrong_endorser(
     core_statements
 }
 
-fn block_builder(chain: &Chain, prev_block: &Block) -> TestBlockBuilder {
+pub(super) fn block_builder(chain: &Chain, prev_block: &Block) -> TestBlockBuilder {
     let block_producer = chain
         .epoch_manager
         .get_block_producer_info(prev_block.header().epoch_id(), prev_block.header().height() + 1)
@@ -2255,7 +2068,7 @@ pub(super) fn core_reader(chain: &Chain) -> SpiceCoreReader {
     )
 }
 
-fn core_writer_actor(chain: &Chain) -> SpiceCoreWriterActor {
+pub(super) fn core_writer_actor(chain: &Chain) -> SpiceCoreWriterActor {
     SpiceCoreWriterActor::new(
         chain.chain_store().chain_store(),
         chain.epoch_manager.clone(),
@@ -2277,7 +2090,9 @@ pub(super) fn test_execution_result_for_chunk(
     }
 }
 
-fn invalid_execution_result_for_chunk(chunk_header: &ShardChunkHeader) -> ChunkExecutionResult {
+pub(super) fn invalid_execution_result_for_chunk(
+    chunk_header: &ShardChunkHeader,
+) -> ChunkExecutionResult {
     let mut execution_result = test_execution_result_for_chunk(chunk_header);
     execution_result.outgoing_receipts_root =
         CryptoHash::from_str("32222222222233333333334444444444445555555777").unwrap();
@@ -2355,7 +2170,7 @@ fn save_chunk_extra_for_block(
     let shard_uid = ShardUId::from_shard_id_and_layout(shard_id, &shard_layout);
     let mut store_update = chain.chain_store.store_update();
     store_update.save_chunk_extra(block.hash(), &shard_uid, Arc::new(chunk_extra));
-    store_update.commit().unwrap();
+    store_update.commit();
 }
 
 fn save_execution_result_for_block(

@@ -122,8 +122,7 @@ fn test_processed_receipt_ids_gc() {
         "ReceiptToTx entry should exist for instant receipt"
     );
 
-    #[cfg(feature = "test_features")]
-    env.validator_mut().validate_store();
+    env.validator_runner().validate_store();
 
     // Run enough epochs for GC to clean up the receipts.
     let num_blocks = EPOCH_LENGTH * GC_NUM_EPOCHS_TO_KEEP + 1;
@@ -243,8 +242,7 @@ fn test_receipt_to_tx_saved_and_gced() {
         }
     }
 
-    #[cfg(feature = "test_features")]
-    env.validator_mut().validate_store();
+    env.validator_runner().validate_store();
 
     // Run enough epochs for GC to clean up.
     let num_blocks = EPOCH_LENGTH * GC_NUM_EPOCHS_TO_KEEP + 1;
@@ -292,7 +290,7 @@ fn test_receipt_to_tx_gc_with_outcomes_disabled() {
 
     // Verify: outcome is NOT saved (save_tx_outcomes=false).
     assert!(
-        env.validator().client().chain.get_execution_outcome(&tx_hash).is_err(),
+        env.validator().get_execution_outcome(&tx_hash).is_err(),
         "outcomes should not be saved when save_tx_outcomes is false"
     );
 
@@ -327,8 +325,7 @@ fn test_receipt_to_tx_gc_with_outcomes_disabled() {
 
     // Store validator now understands index-only mode (save_tx_outcomes=false),
     // so it skips the TransactionResultForBlock check for OutcomeIds entries.
-    #[cfg(feature = "test_features")]
-    env.validator_mut().validate_store();
+    env.validator_runner().validate_store();
 
     // Run enough epochs for GC to clean up.
     let num_blocks = EPOCH_LENGTH * GC_NUM_EPOCHS_TO_KEEP + 1;
@@ -437,8 +434,7 @@ fn test_data_receipt_receipt_to_tx_gc() {
         );
     }
 
-    #[cfg(feature = "test_features")]
-    env.validator_mut().validate_store();
+    env.validator_runner().validate_store();
 
     // Run enough epochs for GC.
     let num_blocks = EPOCH_LENGTH * GC_NUM_EPOCHS_TO_KEEP + 1;
@@ -544,8 +540,7 @@ fn test_promise_resume_receipt_to_tx_gc() {
         "PromiseResume receipt ID should NOT appear in OutcomeIds"
     );
 
-    #[cfg(feature = "test_features")]
-    env.validator_mut().validate_store();
+    env.validator_runner().validate_store();
 
     // Run enough epochs for GC.
     let num_blocks = EPOCH_LENGTH * GC_NUM_EPOCHS_TO_KEEP + 1;
@@ -652,11 +647,7 @@ fn test_cross_shard_receipt_to_tx_gc_on_source_only_node() {
         "cross-shard receipt should NOT appear in OutcomeIds on the source-only observer"
     );
     assert!(
-        env.node_for_account(&observer_id)
-            .client()
-            .chain
-            .get_execution_outcome(&receipt_id)
-            .is_err(),
+        env.node_for_account(&observer_id).get_execution_outcome(&receipt_id).is_err(),
         "observer should not have execution outcome for cross-shard receipt"
     );
 

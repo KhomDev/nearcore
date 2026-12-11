@@ -9,7 +9,7 @@ use near_async::time::Duration;
 use near_chain::spice::boundary::is_last_pre_spice_block;
 use near_chain::spice::core::get_last_certified_block_header;
 use near_chain::types::Tip;
-use near_chain::{Block, BlockHeader};
+use near_chain::{Block, BlockHeader, Error};
 use near_client::client_actor::ClientActor;
 use near_client::{
     Client, ProcessTxRequest, ProcessTxResponse, Query, QueryError, ViewClientActor,
@@ -56,7 +56,6 @@ pub struct TestLoopNode<'a> {
     pub(crate) node_data: &'a NodeExecutionData,
 }
 
-#[cfg_attr(not(feature = "test_features"), allow(dead_code))]
 impl<'a> TestLoopNode<'a> {
     pub fn client(&self) -> &'a Client {
         let handle = self.node_data.client_sender.actor_handle();
@@ -69,6 +68,25 @@ impl<'a> TestLoopNode<'a> {
 
     pub fn tail(&self) -> BlockHeight {
         self.client().chain.tail()
+    }
+
+    /// Finds the first height from `min_height` on, in the next block's epoch, whose next height has
+    /// another producer. Returns the height and both producers. If that height's block is dropped
+    /// or held back, the next producer builds on the block before it.
+    pub fn find_producer_change_in_epoch(
+        &self,
+        min_height: BlockHeight,
+    ) -> (BlockHeight, AccountId, AccountId) {
+        let head = self.head();
+        let epoch_manager = &self.client().epoch_manager;
+        let epoch_id = epoch_manager.get_epoch_id_from_prev_block(&head.last_block_hash).unwrap();
+        let head_info = epoch_manager.get_block_info(&head.last_block_hash).unwrap();
+        let next_epoch_start = epoch_manager.get_estimated_next_epoch_start(&head_info).unwrap();
+        let producer = |height| epoch_manager.get_block_producer(&epoch_id, height).unwrap();
+        (min_height..next_epoch_start - 1)
+            .map(|height| (height, producer(height), producer(height + 1)))
+            .find(|(_, producer, next_producer)| producer != next_producer)
+            .expect("the epoch has no height whose next height has another producer")
     }
 
     pub fn chunk_tail(&self) -> BlockHeight {
@@ -176,11 +194,32 @@ impl<'a> TestLoopNode<'a> {
         self.client().chain.chain_store.get_receipt(&receipt_id).unwrap()
     }
 
+    pub fn get_execution_outcome(
+        &self,
+        tx_hash_or_receipt_id: &CryptoHash,
+    ) -> Result<ExecutionOutcomeWithIdAndProof, Error> {
+        self.client().chain.chain_store().get_execution_outcome(tx_hash_or_receipt_id)
+    }
+
+    pub fn get_final_transaction_result(
+        &self,
+        tx_hash: &CryptoHash,
+    ) -> Result<FinalExecutionOutcomeView, Error> {
+        self.client().chain.chain_store().get_final_transaction_result(tx_hash)
+    }
+
+    pub fn get_partial_transaction_result(
+        &self,
+        tx_hash: &CryptoHash,
+    ) -> Result<FinalExecutionOutcomeView, Error> {
+        self.client().chain.chain_store().get_partial_transaction_result(tx_hash)
+    }
+
     pub fn execution_outcome_with_proof(
         &self,
         tx_hash_or_receipt_id: CryptoHash,
     ) -> ExecutionOutcomeWithIdAndProof {
-        self.client().chain.get_execution_outcome(&tx_hash_or_receipt_id).unwrap_or_else(|err| {
+        self.get_execution_outcome(&tx_hash_or_receipt_id).unwrap_or_else(|err| {
             panic!("outcome with id {tx_hash_or_receipt_id} is not available: {err}")
         })
     }
@@ -514,7 +553,6 @@ pub struct TestLoopNodeMut<'a> {
     pub(crate) node_data: &'a NodeExecutionData,
 }
 
-#[cfg_attr(not(feature = "test_features"), allow(dead_code))]
 impl<'a> TestLoopNodeMut<'a> {
     pub fn client_actor(&mut self) -> &mut ClientActor {
         let handle = self.node_data.client_sender.actor_handle();
@@ -524,22 +562,6 @@ impl<'a> TestLoopNodeMut<'a> {
     pub fn view_client_actor(&mut self) -> &mut ViewClientActor {
         let handle = self.node_data.view_client_sender.actor_handle();
         self.data.get_mut(&handle)
-    }
-
-    #[cfg(feature = "test_features")]
-    pub fn validate_store(&mut self) {
-        if cfg!(feature = "protocol_feature_spice") {
-            return;
-        }
-        use near_async::messaging::Handler;
-        use near_client::NetworkAdversarialMessage;
-        let handle = self.node_data.client_sender.actor_handle();
-        let client_actor = self.data.get_mut(&handle);
-        let result = Handler::<NetworkAdversarialMessage, Option<u64>>::handle(
-            client_actor,
-            NetworkAdversarialMessage::AdvCheckStorageConsistency,
-        );
-        assert_ne!(result, Some(0), "store validation failed");
     }
 }
 
@@ -554,7 +576,6 @@ pub struct NodeRunner<'a> {
     pub(crate) node_data: &'a NodeExecutionData,
 }
 
-#[cfg_attr(not(feature = "test_features"), allow(dead_code))]
 impl<'a> NodeRunner<'a> {
     pub fn run_until(
         &mut self,
@@ -671,7 +692,7 @@ impl<'a> NodeRunner<'a> {
     ) -> ExecutionOutcomeWithIdAndProof {
         let mut ret = None;
         self.run_until(
-            |node| match node.client().chain.get_execution_outcome(&tx_hash_or_receipt_id) {
+            |node| match node.get_execution_outcome(&tx_hash_or_receipt_id) {
                 Ok(outcome) => {
                     ret = Some(outcome);
                     true
@@ -800,7 +821,24 @@ impl<'a> NodeRunner<'a> {
         self.run_with_jsonrpc_client(|client| client.query(request), maximum_duration)
     }
 
-    #[cfg(feature = "test_features")]
+    /// Runs until the node has executed its head block, so the check covers every block, then
+    /// validates the store.
+    pub fn validate_store(&mut self) {
+        use near_async::messaging::Handler;
+        use near_client::NetworkAdversarialMessage;
+        self.run_until(
+            |node| node.last_executed().last_block_hash == node.head().last_block_hash,
+            Duration::seconds(5),
+        );
+        let handle = self.node_data.client_sender.actor_handle();
+        let client_actor = self.test_loop.data.get_mut(&handle);
+        let result = Handler::<NetworkAdversarialMessage, Option<u64>>::handle(
+            client_actor,
+            NetworkAdversarialMessage::AdvCheckStorageConsistency,
+        );
+        assert_ne!(result, Some(0), "store validation failed");
+    }
+
     pub fn send_adversarial_message(&self, message: near_client::NetworkAdversarialMessage) {
         let client_sender = self.node_data.client_sender.clone();
         let account_id = self.node_data.account_id.clone();

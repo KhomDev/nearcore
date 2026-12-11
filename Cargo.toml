@@ -170,14 +170,14 @@ criterion = { version = "0.7.0", default-features = false, features = [
 crossbeam = "0.8"
 crossbeam-channel = "0.5.8"
 csv = "1.2.1"
-curve25519-dalek = { version = "4.1.3", default-features = false }
+curve25519-dalek = { version = "5.1.0", default-features = false }
 ahash = { version = "0.8" }
 dashmap = { version = "6", default-features = false }
 derive_more = "2.0"
 derive-where = "1.6.1"
 dirs = "4"
 easy-ext = "0.2"
-ed25519-dalek = { version = "2.2.0", default-features = false }
+ed25519-dalek = { version = "3.0.0", default-features = false }
 enum-map = "2.1.0"
 ethabi = "18"
 expect-test = "1.3.0"
@@ -303,7 +303,11 @@ rlimit = "0.7"
 rlp = "0.5.2"
 # When upgrading: core/store/src/db/rocksdb.rs matches the "Direct I/O is not
 # supported" message from RocksDB's DB::Open to give operators a config hint.
-rocksdb = { version = "0.24.0", default-features = false }
+# `bindgen-runtime` makes the bindgen in librocksdb-sys's build script load
+# libclang at runtime instead of linking it. Linking needs a libclang.so without
+# a version suffix, which only the libclang-dev package provides, while loading
+# also finds the libclang.so.1 that comes with clang.
+rocksdb = { version = "0.24.0", default-features = false, features = ["bindgen-runtime"] }
 rusqlite = { version = "0.43.0", features = ["bundled", "chrono", "fallible_uint", "functions"] }
 rust-s3 = { version = "0.36", features = ["blocking"] }
 rustix = "1"

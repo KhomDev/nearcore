@@ -1,5 +1,12 @@
 use crate::setup::builder::TestLoopBuilder;
+use crate::setup::network_rules::NetworkRequestsMatcher;
+use crate::utils::certification::assert_certification_kept_up;
+use crate::utils::execution::assert_execution_kept_up;
+use near_async::time::Duration;
+use near_chain_configs::TrackedShardsConfig;
+use near_client::SyncStatus;
 use near_epoch_manager::epoch_sync::derive_epoch_sync_proof_from_last_block;
+use near_network::types::NetworkRequests;
 use near_o11y::testonly::init_test_logger;
 use near_primitives::epoch_sync::EpochSyncProof;
 use near_primitives::hash::CryptoHash;
@@ -33,10 +40,11 @@ fn test_epoch_sync_proof_update() {
         let head_hash = env.validator().head().last_block_hash;
         validate_epoch_sync_proof(&epoch_store, &head_hash);
     }
+    assert_execution_kept_up(&env);
+    assert_certification_kept_up(&env);
 }
 
 // Test that epoch sync proof is correctly updated even in presence of forks.
-#[cfg(feature = "test_features")]
 #[test]
 fn test_epoch_sync_proof_update_with_forks() {
     use near_client::client_actor::AdvProduceBlockHeightSelection;
@@ -83,6 +91,8 @@ fn test_epoch_sync_proof_update_with_forks() {
         let head = chain_store.head().unwrap();
         validate_epoch_sync_proof(&chain_store.epoch_store(), &head.last_block_hash);
     }
+    assert_execution_kept_up(&env);
+    assert_certification_kept_up(&env);
 }
 
 // Test that a stale node (one that has data beyond genesis but is far behind the
@@ -122,6 +132,8 @@ fn test_epoch_sync_stale_node_triggers_reset() {
         "stale node head ({node0_head}) should be near kill height ({kill_height}), \
          indicating it was shut down for data reset rather than catching up"
     );
+    assert_execution_kept_up(&env);
+    assert_certification_kept_up(&env);
 
     tracing::info!(node0_head, "stale node data reset test passed");
 }
@@ -129,8 +141,6 @@ fn test_epoch_sync_stale_node_triggers_reset() {
 // Test that a fresh node (genesis-only) can bootstrap via epoch sync using the
 // ContinuousEpochSync proof path.
 #[test]
-// TODO(spice-test): Assess if this test is relevant for spice and if yes fix it.
-#[cfg_attr(feature = "protocol_feature_spice", ignore)]
 fn test_epoch_sync_bootstrap_fresh_node() {
     init_test_logger();
     let epoch_length = 10;
@@ -147,6 +157,7 @@ fn test_epoch_sync_bootstrap_fresh_node() {
         .node_state_builder()
         .account_id(&account_id)
         .config_modifier(|config| {
+            config.tracked_shards_config = TrackedShardsConfig::AllShards;
             config.block_header_fetch_horizon = 8;
         })
         .build();
@@ -189,6 +200,71 @@ fn test_epoch_sync_bootstrap_fresh_node() {
         .into_iter()
         .map(|s| s.to_string())
         .collect::<Vec<_>>()
+    );
+    assert_execution_kept_up(&env);
+    assert_certification_kept_up(&env);
+}
+
+// Scenario: every peer is at the first block of an epoch. A peer replaces its
+// epoch sync proof on that block, and with transaction_validity_period equal to two
+// epochs the new proof's epoch starts exactly transaction_validity_period blocks
+// back. That distance is enough, so a fresh node must accept the proof.
+//
+// Setup:
+//   - 2 validators, epoch_length=10 (transaction_validity_period=20)
+//   - Validators drop approvals above the first block of an epoch, so the chain
+//     stops there
+//   - Add a fresh node
+//
+// Assertions:
+//   - Every peer's proof epoch starts transaction_validity_period below its head
+//   - The fresh node accepts a proof and moves on to header sync
+#[test]
+fn test_epoch_sync_accepts_proof_at_min_distance() {
+    init_test_logger();
+    let epoch_length = 10;
+    let mut env = TestLoopBuilder::new().validators(2, 0).epoch_length(epoch_length).build();
+
+    env.node_runner(0).run_until_head_height(4 * epoch_length);
+    let head = env.node(0).head();
+    let epoch_start =
+        env.node(0).client().epoch_manager.get_epoch_start_height(&head.last_block_hash).unwrap();
+    let stop_height = epoch_start + epoch_length;
+    for idx in 0..env.node_datas.len() {
+        env.node_network(idx).drop_messages(NetworkRequestsMatcher::new(move |request| {
+            matches!(
+                request,
+                NetworkRequests::Approval { approval_message }
+                    if approval_message.approval.target_height > stop_height
+            )
+        }));
+    }
+    for idx in 0..env.node_datas.len() {
+        env.node_runner(idx).run_until_head_height(stop_height);
+    }
+
+    let transaction_validity_period = env.node(0).client().chain.transaction_validity_period();
+    for idx in 0..env.node_datas.len() {
+        let node = env.node(idx);
+        let head = node.head();
+        assert_eq!(head.height, stop_height);
+        assert_eq!(
+            node.client().epoch_manager.get_epoch_start_height(&head.last_block_hash).unwrap(),
+            stop_height,
+        );
+        let proof = node.client().chain.chain_store.epoch_store().get_epoch_sync_proof();
+        let proof = proof.unwrap().unwrap();
+        let proof_epoch_start = proof.current_epoch.first_block_header_in_epoch.height();
+        assert_eq!(proof_epoch_start + transaction_validity_period, stop_height);
+    }
+
+    let account_id: AccountId = "fresh_node".parse().unwrap();
+    let node_state = env.node_state_builder().account_id(&account_id).build();
+    let fresh_node_idx = env.add_node("fresh_node", node_state);
+
+    env.node_runner(fresh_node_idx).run_until(
+        |node| matches!(node.client().sync_handler.sync_status, SyncStatus::HeaderSync { .. }),
+        Duration::seconds(10),
     );
 }
 
@@ -242,6 +318,8 @@ fn test_epoch_sync_proof_update_after_multi_epoch_gap() {
         "proof should have advanced past the stale proof",
     );
     validate_epoch_sync_proof(&epoch_store, &env.validator().head().last_block_hash);
+    assert_execution_kept_up(&env);
+    assert_certification_kept_up(&env);
 }
 
 // Validate that the epoch sync proof stored in epoch_store matches the one derived

@@ -115,6 +115,9 @@ pub enum ProtocolFeature {
     /// (not fully implemented, yet. only stabilize when it is fully implemented,
     /// including payment for new state)
     ContractCompilationStatus,
+    /// At a shard split, each child's `ChunkExtra` keeps only the parent's validator proposals
+    /// for accounts in that child. Before, both children kept all of the parent's proposals.
+    SplitValidatorProposalsByChild,
     /// Charge every trie node and value a contract storage operation visits as
     /// `touching_trie_node`, in one charge. Before, nodes the chunk had already visited were
     /// charged separately as `read_cached_trie_node`. That costs the same, but when a call that
@@ -130,10 +133,25 @@ pub enum ProtocolFeature {
     /// Read each gas key nonce before `DeleteKey` removes it, so the storage
     /// proof limits count the trie nodes that the removal records.
     ReadGasKeyNoncesBeforeRemoval,
+    /// Read each key that links an action receipt to its input data before writing it:
+    /// `PostponedReceiptId`, `PendingDataCount` and `PostponedReceipt` when an action
+    /// receipt is postponed, `PromiseYieldReceipt` when a yielded receipt is stored, and
+    /// `ReceivedData` when data arrives. The storage proof limits then count the trie nodes
+    /// that the insert records.
+    ReadDataDependencyKeysBeforeWrite,
     /// Apply skips, with no outcome, a chunk's transaction whose routing account (the signer, or
     /// the contract of an ECC) belongs to another shard. Before, it failed with an outcome that
     /// shares its id with the outcome of the same transaction in its own shard.
     SkipForeignShardTransactions,
+    /// An action receipt with a single `DeleteAccount` action is instant only when its receiver is
+    /// its predecessor. Before, every such receipt was instant, so a delete of another account ran
+    /// on the sender's shard instead of being forwarded to the receiver's shard.
+    InstantDeleteAccountOnlyForSelf,
+    /// Read the key of each push to an outgoing receipt buffer and to the `PromiseYield`
+    /// timeout queue before writing it. A push writes a new key without reading it, so its
+    /// trie nodes are recorded only when the state update is finalized, after the storage
+    /// proof limits are checked. The read records the same nodes now, so the limits count them.
+    ReadQueueKeysBeforePush,
 }
 
 impl ProtocolFeature {
@@ -163,9 +181,13 @@ impl ProtocolFeature {
             ProtocolFeature::FixRegisterInputCharging => 89,
             ProtocolFeature::PinReceiptFees => 89,
             ProtocolFeature::ReadGasKeyNoncesBeforeRemoval => 89,
+            ProtocolFeature::ReadDataDependencyKeysBeforeWrite => 89,
             ProtocolFeature::ExternalContractCalls => 89,
             ProtocolFeature::SkipForeignShardTransactions => 89,
             ProtocolFeature::RejectBlockChallenges => 89,
+            ProtocolFeature::ChargeAllTrieNodesAsTouched => 89,
+            ProtocolFeature::InstantDeleteAccountOnlyForSelf => 89,
+            ProtocolFeature::ReadQueueKeysBeforePush => 89,
 
             // Nightly features:
             // TODO(#11201): When stabilizing this feature in mainnet, also remove the temporary code
@@ -174,7 +196,7 @@ impl ProtocolFeature {
             ProtocolFeature::FixMlDsaCostCharging => 157,
             ProtocolFeature::ReceiptPromiseInputSizeLimit => 157,
             ProtocolFeature::ContractCompilationStatus => 158,
-            ProtocolFeature::ChargeAllTrieNodesAsTouched => 159,
+            ProtocolFeature::SplitValidatorProposalsByChild => 160,
             // Spice is setup to include nightly, but not be part of it for now so that features
             // that are released before spice can be tested properly.
             ProtocolFeature::Spice => 180,
@@ -222,7 +244,7 @@ pub fn assert_supported_protocol_version(current_protocol_version: ProtocolVersi
 const STABLE_PROTOCOL_VERSION: ProtocolVersion = 89;
 
 // On nightly, pick big enough version to support all features.
-const NIGHTLY_PROTOCOL_VERSION: ProtocolVersion = 159;
+const NIGHTLY_PROTOCOL_VERSION: ProtocolVersion = 160;
 
 // TODO(spice): Once spice is mature and close to release make it part of nightly - at the point in
 // time cargo feature for spice should be removed as well.
